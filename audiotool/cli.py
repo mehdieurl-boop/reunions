@@ -39,6 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--exports", nargs="+", choices=["listen", "transcribe"],
                    help="exports voulus (défaut : les deux)")
     p.add_argument("--listen-format", choices=["mp3", "wav", "flac"])
+    p.add_argument("--profil-transcription", choices=["leger", "complet"],
+                   help="chaîne appliquée à l'export transcription (défaut : leger)")
+    p.add_argument("--debruitage-transcription", type=int,
+                   help="débruitage de l'export transcription (0-100, défaut : 0)")
     p.add_argument("--trim-silence", action="store_true",
                    help="raccourcir les longs silences (export transcription)")
     p.add_argument("--segment-minutes", type=int, help="découper l'export transcription")
@@ -72,6 +76,10 @@ def settings_from_args(a) -> Settings:
         v = getattr(a, k, None)
         if v is not None:
             setattr(s, k, v)
+    if a.profil_transcription:
+        s.transcribe_profile = a.profil_transcription
+    if a.debruitage_transcription is not None:
+        s.transcribe_denoise = a.debruitage_transcription
     if a.no_gate:
         s.gate = False
     if a.stereo:

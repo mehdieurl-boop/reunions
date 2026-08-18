@@ -237,7 +237,16 @@
       <option value="flac">FLAC</option></select></div>
     <div class="hint" style="margin:-4px 0 10px">−16 LUFS : confortable pour réécouter.</div>
     <div class="opt"><input type="checkbox" id="ex_transcribe"><label for="ex_transcribe">Version transcription</label></div>
-    <div class="hint" style="margin:-4px 0 10px">WAV mono 16 kHz, −20 LUFS : le format attendu par les moteurs de transcription.</div>
+    <div class="hint" style="margin:-4px 0 6px">WAV mono 16 kHz, −20 LUFS : le format attendu par les moteurs de transcription.</div>
+    <div class="opt"><span>Traitement</span>
+      <select id="transcribe_profile">
+        <option value="leger">léger (recommandé)</option>
+        <option value="complet">identique à la version écoute</option>
+      </select></div>
+    <div class="hint" style="margin:-4px 0 6px">Un moteur de reconnaissance n'est pas une oreille : il est entraîné sur de l'audio réel, non traité. Trop nettoyer dégrade la transcription.</div>
+    <div class="ctrl" id="trdenoise_row"><label>Débruitage de cette version <span class="val" id="v_transcribe_denoise"></span></label>
+      <input type="range" id="transcribe_denoise" min="0" max="100">
+      <div class="hint">0 par défaut. À monter seulement si vos essais montrent un gain réel.</div></div>
     <div class="opt"><input type="checkbox" id="trim_silence"><label for="trim_silence">Raccourcir les longs silences</label></div>
     <div class="hint" style="margin:-4px 0 10px">Réduit la durée à transcrire, mais décale les horodatages.</div>
     <div class="opt"><span>Découper en segments de</span>
@@ -296,6 +305,8 @@ function settings(){
   if ($('#ex_listen').checked) s.exports.push('listen');
   if ($('#ex_transcribe').checked) s.exports.push('transcribe');
   s.listen_format = $('#listen_format').value;
+  s.transcribe_profile = $('#transcribe_profile').value;
+  s.transcribe_denoise = +$('#transcribe_denoise').value;
   s.trim_silence = $('#trim_silence').checked;
   s.segment_minutes = +$('#segment_minutes').value || 0;
   return s;
@@ -320,6 +331,8 @@ function applySettings(s){
   if (s.exports){ $('#ex_listen').checked = s.exports.includes('listen');
     $('#ex_transcribe').checked = s.exports.includes('transcribe'); }
   if (s.listen_format) $('#listen_format').value = s.listen_format;
+  if (s.transcribe_profile) $('#transcribe_profile').value = s.transcribe_profile;
+  if (s.transcribe_denoise !== undefined) $('#transcribe_denoise').value = s.transcribe_denoise;
   if (s.trim_silence !== undefined) $('#trim_silence').checked = s.trim_silence;
   if (s.segment_minutes !== undefined) $('#segment_minutes').value = s.segment_minutes;
   refreshLabels();
@@ -337,7 +350,11 @@ function applyTr(t){
   $('#trbody').style.display = $('#tr_enabled').checked ? 'block' : 'none';
   runLabel();
 }
-function refreshLabels(){ SLIDERS.forEach(k => $('#v_'+k).textContent = fmtPct(k, $('#'+k).value)); }
+function refreshLabels(){
+  SLIDERS.forEach(k => $('#v_'+k).textContent = fmtPct(k, $('#'+k).value));
+  $('#v_transcribe_denoise').textContent = $('#transcribe_denoise').value + ' %';
+  $('#trdenoise_row').style.display = $('#transcribe_profile').value === 'leger' ? 'block' : 'none';
+}
 function runLabel(){ $('#run').textContent =
   $('#tr_enabled').checked ? 'Nettoyer et transcrire' : 'Nettoyer les fichiers'; }
 function save(){                       // mémorisé sur le disque : retrouvé au prochain lancement
@@ -650,8 +667,10 @@ SLIDERS.forEach(k => $('#'+k).addEventListener('input', () => { refreshLabels();
     'indiquée par rapport à celle de la réunion.';
 
   ['gate','keep_stereo','hum','ex_listen','ex_transcribe','listen_format','trim_silence',
-   'segment_minutes','tr_language','tr_vocabulary','tr_diarize','tr_max_speakers','tr_llm']
+   'segment_minutes','transcribe_profile','transcribe_denoise','tr_language','tr_vocabulary','tr_diarize','tr_max_speakers','tr_llm']
    .concat(FORMATS.map(f => 'f_'+f)).forEach(id => $('#'+id).addEventListener('change', save));
+  $('#transcribe_profile').addEventListener('change', refreshLabels);
+  $('#transcribe_denoise').addEventListener('input', refreshLabels);
   $('#tr_model').addEventListener('change', () => { save(); refreshSetup(); });
   $('#tr_enabled').addEventListener('change', () => {
     $('#trbody').style.display = $('#tr_enabled').checked ? 'block' : 'none'; runLabel(); save(); });

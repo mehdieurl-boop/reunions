@@ -1,5 +1,42 @@
 # Journal des versions
 
+## 1.4.0
+
+**L'export transcription a désormais sa propre chaîne, beaucoup plus légère**
+
+Décidé après le premier essai A/B réel (issue #1) : au préréglage complet avec débruitage 60,
+la transcription du fichier nettoyé était **nettement moins fidèle que celle de la source** —
+31 segments au lieu de 22, substitutions changeant le sens, nombres dégradés, fragment
+parasite. Le problème n'était pas la conservation des attaques, corrigée en 1.2.0.
+
+L'explication tient en une phrase : un moteur de reconnaissance n'est pas une oreille. Il est
+entraîné sur de l'audio réel, non traité, et le débruitage spectral lui présente des artefacts
+qu'il n'a jamais rencontrés — un fichier plus propre pour un humain peut être plus difficile
+pour la machine. La fragmentation accrue en est la signature.
+
+- Nouveau réglage `transcribe_profile` : **`leger` par défaut**, ou `complet` pour retrouver
+  l'ancien comportement.
+- La chaîne légère ne garde que ce qui retire de la pollution sans porter d'information :
+  coupe-grave, réjecteur de ronflement secteur, compression douce (2:1) pour rapprocher les
+  intervenants lointains, limiteur, calage de sonie. **Pas de débruitage spectral, pas de
+  désesseur, pas d'expandeur, aucune coloration.**
+- `transcribe_denoise` (0 par défaut) permet de réintroduire du débruitage sur ce seul export,
+  pour ceux qui veulent le mesurer.
+- La version écoute conserve la chaîne complète : elle s'adresse à des oreilles humaines.
+- Alignement vérifié : la sortie fait toujours exactement le même nombre d'échantillons que la
+  source, quelle que soit la chaîne.
+
+**Corrections du rapport JSON demandées dans l'issue #1**
+
+- `VOIX_FAIBLE` est scindé en deux : `CONTRASTE_PAROLE_BRUIT_FAIBLE` quand l'écart
+  parole/bruit passe sous 15 dB, et `VOIX_FAIBLE` réservé à un niveau de parole absolu trop
+  bas (sous −40 dBFS). Ce sont deux situations différentes.
+- Une segmentation ne casse plus la chronologie : `horodatages_preserves` reste vrai et une
+  table `segments` donne le décalage source de chaque fichier. Seul le raccourcissement des
+  silences force `false` et `CHRONOLOGIE_MODIFIEE`.
+- `retard_origine: "constante_chaine"` précise que les 5 ms ne sont pas une mesure par fichier.
+- Le rapport indique la chaîne employée et son débruitage.
+
 ## 1.3.0
 
 **Rapport JSON de nettoyage**

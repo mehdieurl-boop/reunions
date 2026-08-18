@@ -32,6 +32,15 @@ class Settings:
     keep_stereo: bool = False  # une réunion se traite très bien en mono (2x plus rapide)
     target_listen: float = -16.0     # LUFS export écoute
     target_transcribe: float = -20.0  # LUFS export transcription
+    # L'export transcription a sa propre chaîne. Un moteur de reconnaissance
+    # n'est pas une oreille : il est entraîné sur de l'audio réel, non traité,
+    # et le débruitage spectral lui présente des artefacts qu'il n'a jamais vus.
+    # Essai réel A/B (issue #1) : au préréglage complet, débruitage 60, la
+    # transcription était NETTEMENT moins fidèle que celle de la source —
+    # 31 segments au lieu de 22, substitutions changeant le sens, nombres
+    # dégradés. D'où « leger » par défaut ici.
+    transcribe_profile: str = "leger"   # "leger" (recommandé) | "complet"
+    transcribe_denoise: int = 0         # débruitage propre à cet export, 0-100
     exports: list = field(default_factory=lambda: ["listen", "transcribe"])
     listen_format: str = "mp3"       # mp3 | wav | flac
     trim_silence: bool = False       # raccourcir les silences (export transcription)
@@ -143,7 +152,17 @@ def analyze(path: str, settings: Settings, progress=None) -> Analysis:
 # --------------------------------------------------------------------------- #
 
 
-def _eq_chain(settings: Settings, ana: Analysis) -> np.ndarray:
+def _eq_chain(settings: Settings, ana: Analysis, leger: bool = False) -> np.ndarray:
+    """Chaîne de filtres. En mode léger : uniquement ce qui retire de la
+    pollution (grondements, ronflement secteur), aucune coloration."""
+    if leger:
+        sos = [dsp.highpass_sos(max(20, settings.highpass), SR, order=4)]
+        if ana.hum_hz:
+            for k in (1, 2, 3, 4):
+                f = ana.hum_hz * k
+                if settings.highpass * 0.9 < f < SR / 2 * 0.9:
+                    sos.append(dsp.notch_sos(f, SR, q=30))
+        return np.vstack(sos)
     soft = settings.softness / 100.0
     pres = settings.presence / 100.0
     sos = [dsp.highpass_sos(max(20, settings.highpass), SR, order=4)]
@@ -157,6 +176,25 @@ def _eq_chain(settings: Settings, ana: Analysis) -> np.ndarray:
     sos.append(dsp.peaking(2800, SR, 3.0 * pres, q=0.9))         # intelligibilité
     sos.append(dsp.high_shelf(7000, SR, -1.0 - 5.0 * soft))      # adoucit / calme le souffle
     return np.vstack(sos)
+
+
+def process_segment_leger(x: np.ndarray, settings: Settings, ana: Analysis,
+                          eq_sos: np.ndarray) -> np.ndarray:
+    """Chaîne destinée à la reconnaissance vocale.
+
+    On ne touche qu'à ce qui gêne sans porter d'information : grondements sous
+    le coupe-grave, ronflement secteur, écarts de niveau entre intervenants.
+    Pas de débruitage spectral par défaut, pas de désesseur, pas d'expandeur,
+    pas de coloration : ce sont eux qui abîment les indices acoustiques dont le
+    moteur se sert.
+    """
+    y = dsp.apply_sos(x, eq_sos)
+    if settings.transcribe_denoise > 0:
+        y = dsp.denoise(y, ana.noise_mag, settings.transcribe_denoise / 100.0)
+    # compression douce : un simple rattrapage de niveau, sans surprise pour le
+    # moteur, qui rapproche l'intervenant lointain du micro proche
+    y = dsp.compressor(y, SR, threshold_db=ana.speech_level_db - 7.0, ratio=2.0)
+    return dsp.limiter(y, SR, ceiling_db=-1.5)
 
 
 def process_segment(x: np.ndarray, settings: Settings, ana: Analysis,
@@ -190,11 +228,27 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
     nch = ana.channels if settings.keep_stereo else 1
     eq_sos = _eq_chain(settings, ana)
 
+    # Deux chaînes distinctes : l'oreille et le moteur de reconnaissance
+    # n'attendent pas la même chose du fichier (voir Settings.transcribe_profile).
+    veut_ecoute = "listen" in settings.exports
+    veut_transcription = "transcribe" in settings.exports
+    chaine_legere = veut_transcription and settings.transcribe_profile == "leger"
+    besoin_complet = veut_ecoute or (veut_transcription and not chaine_legere)
+
     tmp = tempfile.NamedTemporaryFile(suffix="_clean.wav", delete=False)
     tmp.close()
-    writer = ffmpeg_io.RawWriter(tmp.name, SR, nch)
+    writer = ffmpeg_io.RawWriter(tmp.name, SR, nch) if besoin_complet else None
     meter = dsp.LoudnessMeter(SR, nch)
     meter_mono = dsp.LoudnessMeter(SR, 1) if nch > 1 else meter
+
+    tmp2 = writer2 = meter2 = None
+    eq_leger = None
+    if chaine_legere:
+        eq_leger = _eq_chain(settings, ana, leger=True)
+        tmp2 = tempfile.NamedTemporaryFile(suffix="_transcription.wav", delete=False)
+        tmp2.close()
+        writer2 = ffmpeg_io.RawWriter(tmp2.name, SR, 1)     # toujours mono en aval
+        meter2 = dsp.LoudnessMeter(SR, 1)
 
     prog(0.2, "Nettoyage…")
     left = np.zeros((0, nch), dtype=np.float32)
@@ -208,18 +262,30 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
     def flush(core_len: int, right: np.ndarray):
         nonlocal left, emitted
         seg = np.concatenate([left, buf[:core_len], right], axis=0)
-        y = process_segment(seg, settings, ana, eq_sos)
-        core = y[len(left):len(left) + core_len]
-        writer.write(core)
-        w50 = int(0.05 * SR)                # même fenêtre que l'analyse d'entrée
-        mono_core = core.mean(axis=1) if core.ndim > 1 else core
-        n50 = (len(mono_core) // w50) * w50
+        a, b = len(left), len(left) + core_len
+
+        if besoin_complet:
+            core = process_segment(seg, settings, ana, eq_sos)[a:b]
+            writer.write(core)
+            meter.push(core)
+            if nch > 1:
+                meter_mono.push(core.mean(axis=1))
+
+        if chaine_legere:
+            leger = process_segment_leger(seg, settings, ana, eq_leger)[a:b]
+            leger = leger.mean(axis=1) if leger.ndim > 1 else leger
+            writer2.write(leger)
+            meter2.push(leger)
+            mesure = leger
+        else:
+            mesure = core.mean(axis=1) if core.ndim > 1 else core
+
+        # le plancher de bruit rapporté est celui du fichier livré à l'aval
+        w50 = int(0.05 * SR)
+        n50 = (len(mesure) // w50) * w50
         if n50:
             rms_sortie.append(np.sqrt(np.mean(
-                mono_core[:n50].reshape(-1, w50) ** 2, axis=1)).astype(np.float32))
-        meter.push(core)
-        if nch > 1:
-            meter_mono.push(core.mean(axis=1))
+                mesure[:n50].reshape(-1, w50) ** 2, axis=1)).astype(np.float32))
         left = np.concatenate([left, buf[:core_len]], axis=0)[-PAD:]
         emitted += core_len
         prog(0.2 + 0.68 * min(1.0, emitted / total), "Nettoyage…")
@@ -237,10 +303,15 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
         flush(core_len, right)
         buf = buf[core_len:]
 
-    writer.close()
+    if writer:
+        writer.close()
+    if writer2:
+        writer2.close()
 
     lufs = meter.integrated()
     lufs_mono = meter_mono.integrated() if nch > 1 else lufs
+    if chaine_legere:
+        lufs_mono = meter2.integrated()
     prog(0.9, "Export…")
 
     outputs = []
@@ -255,7 +326,8 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
         dest = out_dir / f"{stem}_transcription.wav"
         gain = float(np.clip(settings.target_transcribe - lufs_mono, -20, 25))
         outputs += [dict(kind="transcribe", path=p) for p in ffmpeg_io.encode(
-            tmp.name, str(dest), gain, mono=True, sr=16000, codec="pcm_s16le",
+            (tmp2.name if chaine_legere else tmp.name), str(dest), gain,
+            mono=True, sr=16000, codec="pcm_s16le",
             ceiling_db=-1.0, trim_silence=settings.trim_silence,
             segment_minutes=settings.segment_minutes)]
 
@@ -267,6 +339,15 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
         plancher_apres = float(np.percentile(20 * np.log10(r + dsp.EPS), 12)
                                + np.clip(settings.target_transcribe - lufs_mono, -20, 25))
         info_sortie = ffmpeg_io.probe(wav)
+        # table des segments : décalage de chacun dans l'enregistrement d'origine
+        segments = []
+        if settings.segment_minutes:
+            pas = settings.segment_minutes * 60
+            for i, o in enumerate(o2 for o2 in outputs if o2["kind"] == "transcribe"):
+                deb = i * pas
+                segments.append(dict(fichier=Path(o["path"]).name,
+                                     debut_source_s=round(float(deb), 1),
+                                     duree_s=round(min(pas, max(0.0, ana.duration - deb)), 1)))
         rap = rapport_mod.construire(
             source=path, sortie=wav, settings=settings, ana=ana, presets=PRESETS,
             version=__version__, duree_source_s=ana.duration,
@@ -277,11 +358,17 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
             sonie_lufs=settings.target_transcribe,
             gain_db=float(np.clip(settings.target_transcribe - lufs_mono, -20, 25)),
             sortie_segmentee=bool(settings.segment_minutes),
+            segments=segments,
         )
+        rap["chaine_transcription"] = settings.transcribe_profile
+        rap["debruitage_transcription"] = (settings.transcribe_denoise
+                                           if chaine_legere else settings.denoise)
         outputs.append(dict(kind="rapport_json", path=rapport_mod.ecrire(
             str(out_dir / f"{stem}_nettoyage.json"), rap)))
 
     Path(tmp.name).unlink(missing_ok=True)
+    if tmp2:
+        Path(tmp2.name).unlink(missing_ok=True)
     prog(1.0, "Terminé")
     return dict(
         outputs=outputs,
@@ -289,6 +376,7 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
             duree_s=round(ana.duration, 1),
             canaux=nch,
             canaux_source=ana.channels,
+            chaine_transcription=settings.transcribe_profile,
             plancher_bruit_dbfs=round(ana.noise_floor_db, 1),
             niveau_parole_dbfs=round(ana.speech_level_db, 1),
             ronflement_secteur_hz=ana.hum_hz,

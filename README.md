@@ -33,8 +33,12 @@ réjecteurs sur le ronflement secteur détecté, débruitage spectral, égalisat
 expandeur, désesseur, compresseur, limiteur, calage de sonie ITU-R BS.1770. Le traitement est
 en flux : mémoire constante quelle que soit la durée.
 
-**Deux exports audio** — une version écoute (−16 LUFS) et une version transcription
-(WAV mono 16 kHz, −20 LUFS), le format qu'attendent les moteurs de reconnaissance.
+**Deux exports, deux chaînes distinctes** — la version écoute (−16 LUFS) reçoit le traitement
+complet, pour des oreilles humaines. La version transcription (WAV mono 16 kHz, −20 LUFS)
+reçoit une chaîne volontairement légère : coupe-grave, ronflement secteur, compression douce,
+et rien d'autre. Un moteur de reconnaissance est entraîné sur de l'audio réel, non traité ;
+trop le nettoyer dégrade la transcription au lieu de l'améliorer — c'est mesuré, voir le
+journal des versions 1.4.0.
 
 **Transcription locale** — [faster-whisper](https://github.com/SYSTRAN/faster-whisper), du
 modèle `tiny` au `large-v3`. Un champ de vocabulaire permet de souffler au moteur les noms

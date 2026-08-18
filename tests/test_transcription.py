@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from audiotool import diarize, documents, minutes  # noqa: E402
+from audiotool import diarize, documents, ffmpeg_io as _ffmpeg, minutes  # noqa: E402
 from audiotool import console_utf8  # noqa: E402
 
 console_utf8()
@@ -202,21 +202,77 @@ rt = _rapport(trim_silence=True)
 check("avertissement : silences raccourcis",
       {"SILENCES_RACCOURCIS", "CHRONOLOGIE_MODIFIEE"} <= codes(rt))
 check("rapport : horodatages signalés non préservés", rt["horodatages_preserves"] is False)
-check("avertissement : fichier segmenté",
-      "FICHIER_SEGMENTE" in codes(_rapport(segment_minutes=20)))
+rs = _rapport(segment_minutes=20)
+check("avertissement : fichier segmenté", "FICHIER_SEGMENTE" in codes(rs))
+check("rapport : segmentation ne casse pas la chronologie",
+      rs["horodatages_preserves"] is True)
+check("rapport : retard donné comme constante de chaîne",
+      rs["retard_origine"] == "constante_chaine")
+
+
+class _AnaContraste(_Ana):
+    noise_floor_db, speech_level_db = -30.0, -22.0        # 8 dB d'écart, bon niveau
 
 
 class _AnaFaible(_Ana):
-    noise_floor_db, speech_level_db = -30.0, -22.0        # 8 dB d'écart
+    noise_floor_db, speech_level_db = -70.0, -45.0        # bon contraste, niveau très bas
 
 
-rf = rapport.construire(
-    source="a.m4a", sortie="a_transcription.wav", settings=Settings(), ana=_AnaFaible(),
-    presets=PRESETS, version="9.9.9", duree_source_s=1.0, duree_sortie_s=1.0,
-    format_audio=dict(canaux=1), plancher_apres_dbfs=None, sonie_lufs=-20.0, gain_db=0.0)
-check("avertissement : voix faible", "VOIX_FAIBLE" in {a["code"] for a in rf["avertissements"]})
+def _rap_ana(ana):
+    return rapport.construire(
+        source="a.m4a", sortie="a_transcription.wav", settings=Settings(), ana=ana,
+        presets=PRESETS, version="9.9.9", duree_source_s=1.0, duree_sortie_s=1.0,
+        format_audio=dict(canaux=1), plancher_apres_dbfs=None, sonie_lufs=-20.0,
+        gain_db=0.0)
+
+
+# deux situations distinctes, deux codes distincts (demandé dans l'issue #1)
+rf = _rap_ana(_AnaContraste())
+check("avertissement : contraste parole/bruit faible",
+      "CONTRASTE_PAROLE_BRUIT_FAIBLE" in {a["code"] for a in rf["avertissements"]})
+check("avertissement : contraste faible n'est pas « voix faible »",
+      "VOIX_FAIBLE" not in {a["code"] for a in rf["avertissements"]})
+rv = _rap_ana(_AnaFaible())
+check("avertissement : voix faible sur niveau absolu",
+      "VOIX_FAIBLE" in {a["code"] for a in rv["avertissements"]})
 check("rapport : niveaux structurés (code/niveau/message)",
       all({"code", "niveau", "message"} == set(a) for a in rf["avertissements"]))
+
+
+# --------------------------------------------------------------------------- #
+#  Chaînes distinctes pour l'oreille et pour le moteur de reconnaissance
+# --------------------------------------------------------------------------- #
+
+check("réglage par défaut : chaîne légère pour la transcription",
+      Settings().transcribe_profile == "leger" and Settings().transcribe_denoise == 0)
+
+with tempfile.TemporaryDirectory() as _t:
+    _src = f"{_t}/dlg.m4a"
+    make_dialogue.main(_src, n_speakers=2, n_turns=8)
+    _x = np.concatenate(list(_ffmpeg.decode_stream(_src, 16000, 1)), axis=0)[:, 0]
+
+    def _wav(st, sous):
+        res = process_file(_src, f"{_t}/{sous}", st)
+        w = next(o["path"] for o in res["outputs"] if o["kind"] == "transcribe")
+        y = np.concatenate(list(_ffmpeg.decode_stream(w, 16000, 1)), axis=0)[:, 0]
+        m = (len(y) // 800) * 800
+        niveaux = 20 * np.log10(np.sqrt(np.mean(y[:m].reshape(-1, 800) ** 2, axis=1)) + 1e-12)
+        return y, float(np.percentile(niveaux, 12))
+
+    y_leger, sol_leger = _wav(Settings(exports=["transcribe"]), "leger")
+    y_complet, sol_complet = _wav(
+        Settings(exports=["transcribe"], transcribe_profile="complet"), "complet")
+    y_d40, sol_d40 = _wav(
+        Settings(exports=["transcribe"], transcribe_denoise=40), "d40")
+
+    check("chaîne légère : le bruit de fond n'est pas effacé",
+          sol_leger > sol_complet + 6, f"({sol_leger:.1f} contre {sol_complet:.1f} dB)")
+    check("chaîne légère : le débruitage reste actionnable",
+          sol_complet < sol_d40 < sol_leger, f"({sol_d40:.1f} dB)")
+    check("chaîne légère : alignement conservé au sample près",
+          len(y_leger) == len(_x), f"({len(y_leger)} contre {len(_x)})")
+    check("profil « complet » : comportement d'origine retrouvé",
+          len(y_complet) == len(_x))
 
 
 # --------------------------------------------------------------------------- #

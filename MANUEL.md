@@ -67,6 +67,13 @@ le paquet `imageio-ffmpeg` ; si vous l'avez déjà (`brew install ffmpeg`,
 - **Version transcription** — WAV mono 16 kHz, −20 LUFS. C'est exactement ce qu'attendent
   Whisper et la plupart des moteurs, qui rééchantillonnent de toute façon en 16 kHz mono.
 
+**Le traitement de la version transcription est réglable à part.** Par défaut il est
+« léger » : on retire les grondements et le ronflement secteur, on rapproche les voix
+lointaines, et on s'arrête là. C'est volontaire — un essai comparatif sur un enregistrement
+réel a montré qu'avec le traitement complet, la transcription était moins fidèle qu'à partir
+du fichier d'origine. Ne passez sur « identique à la version écoute » que si vos propres
+essais vous donnent raison.
+
 Deux options utiles pour la transcription :
 
 - **Raccourcir les longs silences** — réduit la durée à transcrire (et donc le coût si vous

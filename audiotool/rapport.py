@@ -23,8 +23,14 @@ OUTIL = "reunions"
 RETARD_ESTIME_MS = 5.0
 
 # Seuils de déclenchement des avertissements.
-SEUIL_DENOISE_ELEVE = 75          # au-delà, le débruitage s'entend
-SEUIL_VOIX_FAIBLE_DB = 15.0       # écart parole / plancher de bruit
+SEUIL_DENOISE_ELEVE = 75             # au-delà, le débruitage s'entend
+SEUIL_CONTRASTE_FAIBLE_DB = 15.0     # écart entre parole et plancher de bruit
+SEUIL_VOIX_FAIBLE_DBFS = -40.0       # niveau de parole absolu trop bas
+
+# Le retard de la chaîne est une CONSTANTE, pas une mesure par fichier : il ne
+# dépend que des filtres et du rééchantillonnage, pas du contenu. Mesuré une
+# fois par corrélation croisée (voir CHANGELOG 1.2.0).
+RETARD_ORIGINE = "constante_chaine"
 
 
 def _avertissement(code: str, niveau: str, message: str) -> dict:
@@ -42,13 +48,23 @@ def avertissements(settings, ana, sortie_segmentee: bool) -> list[dict]:
             f"{SEUIL_DENOISE_ELEVE}, la voix peut sonner métallique et les "
             "débuts de mots s'affaiblir."))
 
+    # Deux choses distinctes, qu'il ne faut pas confondre : un mauvais rapport
+    # parole/bruit, et une parole trop faible dans l'absolu. Un enregistrement
+    # peut avoir un bon niveau et un fond bruyant, ou l'inverse.
     ecart = ana.speech_level_db - ana.noise_floor_db
-    if ecart < SEUIL_VOIX_FAIBLE_DB:
+    if ecart < SEUIL_CONTRASTE_FAIBLE_DB:
         out.append(_avertissement(
-            "VOIX_FAIBLE", "attention",
+            "CONTRASTE_PAROLE_BRUIT_FAIBLE", "attention",
             f"Écart parole / bruit de fond de seulement {ecart:.1f} dB à la "
             "source : la transcription sera difficile, en particulier pour les "
             "intervenants éloignés du micro."))
+
+    if ana.speech_level_db < SEUIL_VOIX_FAIBLE_DBFS:
+        out.append(_avertissement(
+            "VOIX_FAIBLE", "attention",
+            f"Niveau de parole à {ana.speech_level_db:.1f} dBFS : "
+            "l'enregistrement est très faible, le rattrapage de niveau remontera "
+            "aussi le bruit."))
 
     if settings.trim_silence:
         out.append(_avertissement(
@@ -63,7 +79,8 @@ def avertissements(settings, ana, sortie_segmentee: bool) -> list[dict]:
         out.append(_avertissement(
             "FICHIER_SEGMENTE", "info",
             f"La sortie est découpée en segments de {settings.segment_minutes} "
-            "minutes ; chaque segment repart de zéro."))
+            "minutes. Les décalages source sont donnés dans « segments » : la "
+            "chronologie reste reconstituable."))
 
     return out
 
@@ -80,7 +97,8 @@ def construire(*, source: str, sortie: str, settings, ana, presets: dict,
                version: str, duree_source_s: float, duree_sortie_s: float,
                format_audio: dict, plancher_apres_dbfs: float | None,
                sonie_lufs: float, gain_db: float,
-               sortie_segmentee: bool = False) -> dict:
+               sortie_segmentee: bool = False,
+               segments: list | None = None) -> dict:
     ecart_ms = round((duree_sortie_s - duree_source_s) * 1000, 1)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -95,10 +113,14 @@ def construire(*, source: str, sortie: str, settings, ana, presets: dict,
         "duree_sortie_s": round(duree_sortie_s, 3),
         "ecart_duree_ms": ecart_ms,
         "retard_estime_ms": RETARD_ESTIME_MS,
+        "retard_origine": RETARD_ORIGINE,
+        # Une segmentation ne casse pas la chronologie tant que les décalages
+        # source sont donnés ; seul le raccourcissement des silences la casse.
         "horodatages_preserves": not settings.trim_silence,
 
         "trim_silence": bool(settings.trim_silence),
         "segment_minutes": int(settings.segment_minutes or 0),
+        "segments": segments or [],
 
         "format_audio": format_audio,
         "canaux_source": int(ana.channels),
