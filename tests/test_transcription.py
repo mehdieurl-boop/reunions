@@ -197,7 +197,31 @@ check("rapport : préréglage absent si réglages modifiés",
 
 codes = lambda rr: {a["code"] for a in rr["avertissements"]}
 check("avertissement : aucun sur des réglages sains", codes(r) == set(), f"({codes(r)})")
-check("avertissement : débruitage élevé", "DENOISE_ELEVE" in codes(_rapport(denoise=90)))
+check("avertissement : débruitage élevé (chaîne complète)",
+      "DENOISE_ELEVE" in codes(_rapport(denoise=90, transcribe_profile="complet")))
+
+# Les deux cas relevés par la revue du contrat JSON (issue #1) : l'avertissement
+# doit se fonder sur le débruitage APPLIQUÉ à l'export transcription, pas sur
+# le curseur de la chaîne écoute.
+
+
+def _rapport_applique(applique, **kw):
+    st = Settings(**kw)
+    return rapport.construire(
+        source="a.m4a", sortie="a_transcription.wav", settings=st, ana=_Ana(),
+        presets=PRESETS, version="9.9.9", duree_source_s=1.0, duree_sortie_s=1.0,
+        format_audio=dict(canaux=1), plancher_apres_dbfs=None, sonie_lufs=-20.0,
+        gain_db=0.0, chaine_transcription=st.transcribe_profile,
+        debruitage_applique=applique)
+
+
+r80 = _rapport_applique(80, transcribe_denoise=80)          # leger, débruitage 80
+check("avertissement : transcribe_denoise élevé déclenche bien",
+      "DENOISE_ELEVE" in {a["code"] for a in r80["avertissements"]})
+check("rapport : débruitage appliqué rapporté", r80["debruitage_transcription"] == 80)
+r0 = _rapport_applique(0, denoise=90)                       # écoute musclée, export à 0
+check("avertissement : pas de faux positif quand l'export reste à 0",
+      "DENOISE_ELEVE" not in {a["code"] for a in r0["avertissements"]})
 rt = _rapport(trim_silence=True)
 check("avertissement : silences raccourcis",
       {"SILENCES_RACCOURCIS", "CHRONOLOGIE_MODIFIEE"} <= codes(rt))

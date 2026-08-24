@@ -359,10 +359,13 @@ def process_file(path: str, out_dir: str, settings: Settings, progress=None,
             gain_db=float(np.clip(settings.target_transcribe - lufs_mono, -20, 25)),
             sortie_segmentee=bool(settings.segment_minutes),
             segments=segments,
+            chaine_transcription=settings.transcribe_profile,
+            # le débruitage réellement appliqué au fichier livré à l'aval —
+            # celui de la chaîne légère si elle est active, sinon celui de la
+            # chaîne complète (l'export partage alors son traitement)
+            debruitage_applique=(settings.transcribe_denoise if chaine_legere
+                                 else settings.denoise),
         )
-        rap["chaine_transcription"] = settings.transcribe_profile
-        rap["debruitage_transcription"] = (settings.transcribe_denoise
-                                           if chaine_legere else settings.denoise)
         outputs.append(dict(kind="rapport_json", path=rapport_mod.ecrire(
             str(out_dir / f"{stem}_nettoyage.json"), rap)))
 

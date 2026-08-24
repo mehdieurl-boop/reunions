@@ -1,5 +1,22 @@
 # Journal des versions
 
+## 1.4.1
+
+**Correctif du contrat JSON : `DENOISE_ELEVE` se fonde sur le débruitage réellement appliqué**
+
+Relevé par la revue du contrat (issue #1). L'avertissement était calculé à partir de
+`settings.denoise` — le curseur de la chaîne écoute — alors qu'il doit refléter le fichier
+livré à l'aval :
+
+- profil `leger` avec `transcribe_denoise=80` : aucun avertissement n'était émis ;
+- préréglage d'écoute au-dessus de 75 avec un export transcription resté à 0 : un faux
+  avertissement était émis.
+
+Le constructeur du rapport reçoit désormais le débruitage effectivement appliqué à l'export
+transcription, et `debruitage_transcription` / `chaine_transcription` sont produits par le
+constructeur lui-même plutôt que rajoutés après coup. Deux tests couvrent exactement les deux
+cas relevés, plus une vérification de bout en bout sur les trois configurations.
+
 ## 1.4.0
 
 **L'export transcription a désormais sa propre chaîne, beaucoup plus légère**

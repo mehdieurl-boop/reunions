@@ -37,16 +37,28 @@ def _avertissement(code: str, niveau: str, message: str) -> dict:
     return dict(code=code, niveau=niveau, message=message)
 
 
-def avertissements(settings, ana, sortie_segmentee: bool) -> list[dict]:
-    """Ce que l'aval doit savoir avant d'exploiter le fichier."""
-    out: list[dict] = []
+def avertissements(settings, ana, sortie_segmentee: bool,
+                   debruitage_applique: int | None = None) -> list[dict]:
+    """Ce que l'aval doit savoir avant d'exploiter le fichier.
 
-    if settings.denoise > SEUIL_DENOISE_ELEVE:
+    `debruitage_applique` est le débruitage EFFECTIVEMENT appliqué à l'export
+    transcription — pas `settings.denoise`, qui pilote la chaîne écoute. Les
+    deux divergent dès que le profil « leger » est actif : sans cette
+    distinction, un préréglage d'écoute musclé déclencherait un faux
+    avertissement alors que l'export transcription est resté à 0, et
+    inversement un `transcribe_denoise` élevé passerait sous silence.
+    Relevé par la revue du contrat JSON (issue #1).
+    """
+    out: list[dict] = []
+    if debruitage_applique is None:
+        debruitage_applique = settings.denoise
+
+    if debruitage_applique > SEUIL_DENOISE_ELEVE:
         out.append(_avertissement(
             "DENOISE_ELEVE", "attention",
-            f"Débruitage réglé à {settings.denoise} : au-delà de "
-            f"{SEUIL_DENOISE_ELEVE}, la voix peut sonner métallique et les "
-            "débuts de mots s'affaiblir."))
+            f"Débruitage de l'export transcription réglé à {debruitage_applique} : "
+            f"au-delà de {SEUIL_DENOISE_ELEVE}, la voix peut sonner métallique et "
+            "les débuts de mots s'affaiblir."))
 
     # Deux choses distinctes, qu'il ne faut pas confondre : un mauvais rapport
     # parole/bruit, et une parole trop faible dans l'absolu. Un enregistrement
@@ -98,7 +110,9 @@ def construire(*, source: str, sortie: str, settings, ana, presets: dict,
                format_audio: dict, plancher_apres_dbfs: float | None,
                sonie_lufs: float, gain_db: float,
                sortie_segmentee: bool = False,
-               segments: list | None = None) -> dict:
+               segments: list | None = None,
+               chaine_transcription: str | None = None,
+               debruitage_applique: int | None = None) -> dict:
     ecart_ms = round((duree_sortie_s - duree_source_s) * 1000, 1)
     return {
         "schema_version": SCHEMA_VERSION,
@@ -134,8 +148,14 @@ def construire(*, source: str, sortie: str, settings, ana, presets: dict,
         "sonie_lufs": round(sonie_lufs, 1),
         "gain_applique_db": round(gain_db, 1),
 
+        "chaine_transcription": (chaine_transcription
+                                 or getattr(settings, "transcribe_profile", None)),
+        "debruitage_transcription": (debruitage_applique
+                                     if debruitage_applique is not None
+                                     else settings.denoise),
         "reglages": settings.to_dict(),
-        "avertissements": avertissements(settings, ana, sortie_segmentee),
+        "avertissements": avertissements(settings, ana, sortie_segmentee,
+                                         debruitage_applique),
     }
 
 
